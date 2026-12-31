@@ -126,25 +126,39 @@ data class Generator(val shape: String, val enabled: Boolean, val hz: Double, va
                      val offset: Double, val load: String, val extra: Double?) {
     val description get() = "${waves[shape] ?: shape} · ${number(hz)} Hz · ${number(amplitude)} Vpp · 偏置 ${number(offset)} V"
 
-    fun validate(key: String, value: Double): String? {
+    val fullScaleVpp: Double get() {
         val resistance = load.toDoubleOrNull()
-        val factor = if (resistance != null && resistance > 0) resistance / (resistance + 50) else 1.0
-        val maximum = when (shape) {
-            "SINe" -> 25e6
-            "RAMP" -> 1e6
-            else -> 5e6
-        }
+        return if (resistance != null && resistance > 0) 5 * resistance / (resistance + 50) else 5.0
+    }
+
+    val maxHz get() = when (shape) {
+        "SINe" -> 25e6
+        "RAMP" -> 1e6
+        else -> 5e6
+    }
+
+    fun outputIssue(target: String = shape): String? {
+        val next = if (target == shape) this else copy(shape = target, extra = null)
+        return next.validate("FREQuency", hz) ?: next.validate("AMPLitude", amplitude)
+            ?: next.validate("OFFSet", offset) ?: next.extra?.let {
+                next.validate(if (target == "RAMP") "SYMMetry" else "DTYCycle", it)
+            }
+    }
+
+    fun validate(key: String, value: Double): String? {
         val volts = if (key == "AMPLitude") value else amplitude
         val bias = if (key == "OFFSet") value else offset
         return when {
             !value.isFinite() -> "请输入有效数值"
-            key == "FREQuency" && value !in 0.1..maximum -> "频率范围 0.1 至 ${number(maximum)} Hz"
+            key == "FREQuency" && value !in 0.1..maxHz -> "频率范围 0.1 Hz 至 ${number(maxHz / 1e6)} MHz"
+            key == "FREQuency" && shape == "PULSe" && value >= 1e6 && extra != null && extra != 50.0 ->
+                "达到 1 MHz 前，请先将占空比设为 50%"
             key == "DTYCycle" && (value !in 0.1..99.9 || (hz >= 1e6 && value != 50.0)) ->
                 "占空比范围 0.1–99.9%，1 MHz 起限 50%"
             key == "SYMMetry" && value !in 0.0..100.0 -> "对称度范围 0–100%"
             key in listOf("AMPLitude", "OFFSet") &&
-                (volts < maxOf(0.01, 0.02 * factor) || volts + 2 * abs(bias) > 5 * factor + 1e-9) ->
-                "请检查幅度与偏置，当前负载下峰值上限为 ${number(2.5 * factor)} V"
+                (volts < maxOf(0.01, 0.004 * fullScaleVpp) || volts + 2 * abs(bias) > fullScaleVpp + 1e-9) ->
+                "请检查幅度与偏置，当前负载下峰值上限为 ${number(fullScaleVpp / 2)} V"
             else -> null
         }
     }
@@ -216,11 +230,21 @@ internal fun Wire.writeSetting(setting: Setting) {
     exchange("$path $argument")
 }
 
-fun Wire.applySetting(setting: Setting): String? {
+fun Wire.applySetting(setting: Setting, stillRequested: () -> Boolean = { true }): String? {
     val (path, value, expected) = setting
+    if (expected != null) {
+        val issue = when (path) {
+            ":FUNCtion" -> expected.outputIssue(value)
+            ":CHANnel" -> if (value == "ON") expected.outputIssue() else null
+            else -> expected.validate(path.substringAfterLast(':'), value.toDoubleOrNull() ?: Double.NaN)
+        }
+        if (issue != null) return issue
+    }
+    if (expected != null && exchange(":MODe?") != "AG") return "仪器已离开信号发生器模式"
     if (expected != null && generator() != expected) return "发生器状态已变化，请重新确认"
     if (expected == null && path != ":CHANnel" && exchange(":MODe?") != "OSC")
         return "仪器已离开示波器模式"
+    if (!stillRequested()) return null
     writeSetting(setting)
     if (setting == scopeAutoSet) return null
     Thread.sleep(180)

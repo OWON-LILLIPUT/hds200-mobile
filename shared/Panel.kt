@@ -50,14 +50,15 @@ private sealed interface Content {
 }
 
 @Composable
-fun MeterPanel(
+internal fun MeterPanel(
     onRead: (String) -> Unit = {},
     contentModifier: Modifier = Modifier,
     scopeControlModifier: Modifier = Modifier,
     scopeWindow: @Composable (() -> Unit) -> Unit = {},
     returnToPreview: (() -> Unit)? = null,
     startScopeDetail: Boolean = false,
-    connect: () -> Wire
+    link: UsbLink,
+    prepare: suspend () -> (() -> Wire)?
 ) {
     var expanded by remember { mutableStateOf(false) }
     var expandOnScope by remember { mutableStateOf(startScopeDetail) }
@@ -66,14 +67,13 @@ fun MeterPanel(
     val adjustments = remember { ScopeAdjustments() }
     val measurements = remember { ScopeMeasurements(initiallyCollapsed = true) }
     val scopeSection = remember { mutableStateOf(ScopeSection.CAPTURE) }
-    var page by remember { mutableStateOf(Page.DMM) }
+    var page by remember { mutableStateOf(if (startScopeDetail) Page.OSC else Page.DMM) }
     var content by remember { mutableStateOf<Content>(Content.Loading(page)) }
     var requested by remember { mutableStateOf<Page?>(null) }
-    var generatorSetting by remember { mutableStateOf<Setting?>(null) }
-    var connected by remember { mutableStateOf(false) }
-    var attempt by remember { mutableStateOf(0) }
+    val generator = remember { GeneratorQueue() }
+    val usbOverlay = rememberUsbOverlay(link)
+    val connected = link.phase == UsbPhase.Connected && usbOverlay == null
     var pending by remember { mutableStateOf<Pair<Reading, Action>?>(null) }
-    var failed by remember { mutableStateOf(false) }
     var tick by remember { mutableStateOf(0) }
     var rawMode by remember { mutableStateOf(false) }
     var filter by remember { mutableStateOf(ReadingFilter()) }
@@ -91,14 +91,13 @@ fun MeterPanel(
     }
     var issue by remember { mutableStateOf<String?>(null) }
     val accessibility = LocalAccessibilityManager.current
-    LaunchedEffect(issue, accessibility, failed) {
-        // Keep the connection guidance and both recovery actions in place.
-        if (failed && returnToPreview != null) return@LaunchedEffect
+    LaunchedEffect(issue, accessibility) {
         val shown = issue ?: return@LaunchedEffect
         delay(accessibility?.calculateRecommendedTimeoutMillis(2200L, containsText = true) ?: 2200L)
         if (issue == shown) issue = null
     }
-    fun select(target: Page) {
+    fun select(target: Page, keepStop: Boolean = false) {
+        generator.clear(keepStop)
         (content as? Content.Waveform)?.settings?.clear()
         expanded = false
         measurements.open = false
@@ -132,18 +131,35 @@ fun MeterPanel(
         else measurements.clearReadings()
     }
 
+    val attempt = link.revision
+    val device = remember(attempt) { DeviceSession() }
+    LaunchedEffect(link.phase, usbOverlay) {
+        when (link.phase) {
+            UsbPhase.Idle -> onRead("首页")
+            UsbPhase.Connected -> Unit
+            else -> onRead("USB · ${(usbOverlay?.background ?: link.display).phase.title}")
+        }
+    }
     LaunchedEffect(attempt) {
-        failed = false
+        select(page)
+        requested = null
+        pending = null
+        if (link.phase != UsbPhase.Checking) return@LaunchedEffect
         measurements.reconnect()
         var opened: Wire? = null
+        link.owner.lock()
         try {
+            if (attempt != link.revision) return@LaunchedEffect
+            val connect = prepare() ?: return@LaunchedEffect
+            link.change(UsbPhase.Opening)
             val wire = withContext(Dispatchers.IO) { connect().also { opened = it } }
             val meter = Meter(wire)
-            select(withContext(Dispatchers.IO) {
-                meter.identify()
-                Page.valueOf(wire.exchange(":MODe?"))
-            })
-            connected = true
+            device.identity = withContext(Dispatchers.IO) { meter.identity() }
+            val initialPage = withContext(Dispatchers.IO) { Page.valueOf(wire.exchange(":MODe?")) }
+            if (attempt != link.revision) return@LaunchedEffect
+            select(initialPage)
+            link.change(UsbPhase.Connected)
+            onRead("USB 已连接")
             var lastModeCheck = System.nanoTime()
             val settlingChannels = mutableSetOf<Int>()
             var lastVerticalWrite = 0L
@@ -184,8 +200,17 @@ fun MeterPanel(
             }
 
             while (isActive) {
+                // Keep diagnostic queries on the same USB owner as acquisition.
+                device.pending?.let { query ->
+                    val response = withContext(Dispatchers.IO) { wire.exchange(query.command) }
+                    device.complete(query, response)
+                    if (query == DeviceQuery.REFRESH) {
+                        lastModeCheck = System.nanoTime() - 5_000_000_000L
+                        slowHeader = null
+                    }
+                }
                 val target = requested
-                if (target != null && generatorSetting == null && pending == null) {
+                if (target != null && !generator.queued && pending == null) {
                     val actual = withContext(Dispatchers.IO) { wire.switchPage(target) }
                     if (requested != target) continue
                     requested = null
@@ -196,12 +221,21 @@ fun MeterPanel(
                 }
                 val selected = page
                 val settings = (content as? Content.Waveform)?.settings
-                val change = settings?.next ?: generatorSetting
+                val signalChange = generator.begin()
+                val change = signalChange ?: settings?.next
                 if (target != null || change != null || selected != Page.OSC) slowHeader = null
                 val request = pending
                 if (change != null) {
-                    val problem = withContext(Dispatchers.IO) { wire.applySetting(change) }
-                    if (settings == null) generatorSetting = null
+                    val problem = withContext(Dispatchers.IO) {
+                        wire.applySetting(change) {
+                            isActive && (signalChange == null || generator.isActive(signalChange))
+                        }
+                    }
+                    if (signalChange != null && (requested != null || !generator.isActive(signalChange))) {
+                        generator.complete(signalChange)
+                        if (problem != null) issue = problem
+                        continue
+                    }
                     if (requested != null) continue
                     if (problem != null) issue = problem
                     if (change == scopeAutoSet && problem == null) {
@@ -395,33 +429,43 @@ fun MeterPanel(
                     Page.AG -> {
                         val gen = withContext(Dispatchers.IO) { wire.generator() }
                         if (requested != null) continue
+                        if (signalChange != null) generator.complete(signalChange)
+                        generator.reconcile(gen, signalChange)?.let { issue = it }
                         content = Content.Signal(gen)
                         gen.description
                     }
                 }
                 onRead(summary)
-                if (selected != Page.OSC && generatorSetting == null && pending == null) delay(260)
+                if (selected == Page.AG && !generator.queued) {
+                    withTimeoutOrNull(260) {
+                        snapshotFlow { generator.queued || requested != null || device.pending != null }.first { it }
+                    }
+                } else if (selected == Page.DMM && pending == null) delay(260)
             }
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (error: Exception) {
+            ensureActive()
+            if (attempt != link.revision) return@LaunchedEffect
             select(page)
-            connected = false
             requested = null
-            generatorSetting = null
             pending = null
-            onRead("USB 未连接")
-            failed = true
-            issue = error.message ?: "USB 通信中断"
+            link.fail(error)
         } finally {
-            opened?.close()
+            try {
+                withContext(NonCancellable + Dispatchers.IO) { opened?.close() }
+            } finally {
+                link.owner.unlock()
+            }
         }
     }
     InstrumentTheme {
-        val waveform = (content as? Content.Waveform)?.takeIf { expanded }
+        val scope = content as? Content.Waveform
+        val waveform = scope?.takeIf { expanded && connected }
+        val view = rememberScopeView(measurements, scope.takeUnless { expanded })
         val message = when {
             recoveringScope -> "正在恢复波形同步…"
-            (content as? Content.Waveform)?.settings?.next == scopeAutoSet -> "AUTO 正在调整量程和触发…"
+            scope?.settings?.next == scopeAutoSet -> "AUTO 正在调整量程和触发…"
             else -> issue
         }
         Box(
@@ -429,7 +473,9 @@ fun MeterPanel(
                 .then(if (waveform == null) contentModifier else Modifier),
             contentAlignment = Alignment.TopCenter
         ) {
-            if (waveform != null) {
+            if (!connected) {
+                ConnectionScreen(link, returnToPreview, usbOverlay)
+            } else if (waveform != null) {
                 scopeWindow {
                     if (measurements.open) measurements.open = false else expanded = false
                 }
@@ -437,13 +483,18 @@ fun MeterPanel(
                     adjustments, scopeControlModifier, measurements, waveform.settings.targets) { sendScope(waveform, it) }
                 if (message != null) OperationToast(message, Modifier.align(Alignment.BottomCenter))
             } else InstrumentFrame(page, connected, select = { tab ->
-                select(tab)
+                select(tab, keepStop = true)
                 requested = tab
-            }, notice = if (failed) null else message) {
-                if (failed) Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                    ConnectionPanel(issue, { issue = null; attempt++ }, returnToPreview)
-                } else AnimatedContent(
+            }, device = device, disconnect = link::home,
+                notice = message, running = scope?.screen?.running,
+                syncing = (page == Page.OSC && !scope?.settings?.targets.isNullOrEmpty()) ||
+                    (page == Page.AG && generator.queued),
+                onResumeScope = if (scope != null && !recoveringScope && !scopeRefreshing) ({
+                    if (!scope.screen.running && scope.settings.targets.isEmpty()) {
+                        view.setAcquisition(true) { sendScope(scope, it) }
+                    }
+                }) else null) {
+                AnimatedContent(
                     targetState = content,
                     modifier = Modifier.fillMaxSize(),
                     contentKey = { if (it is Content.Loading) it.page else it::class },
@@ -454,17 +505,16 @@ fun MeterPanel(
                 ) { visible ->
                     when (visible) {
                         is Content.Loading -> InstrumentSkeleton(visible.page)
-                        is Content.Waveform -> ScopeView(visible.controls, { sendScope(visible, it) },
+                        is Content.Waveform -> ScopeView(visible.controls, { sendScope(visible, it) }, view,
                             targets = visible.settings.targets, measurements = measurements, section = scopeSection,
                             liveFrame = { visible.screen }, adjustments = adjustments) {
                             expanded = content is Content.Waveform
                         }
-                        is Content.Signal -> GeneratorView(visible.generator) {
-                            if (content is Content.Signal) {
-                                if (generatorSetting == null) {
-                                    issue = null
-                                    generatorSetting = it
-                                } else issue = "上一项设置正在生效，请稍后再试"
+                        is Content.Signal -> GeneratorView(generator.target(visible.generator),
+                            actual = visible.generator, stopping = generator.stopping) {
+                            if (content is Content.Signal && requested == null) {
+                                issue = null
+                                generator.enqueue(it)
                             }
                         }
                         is Content.MeterData -> MeterView(visible.sample, visible.tick, pending != null,
@@ -477,22 +527,6 @@ fun MeterPanel(
                     }
                 }
             }
-        }
-    }
-}
-
-@Composable
-internal fun ConnectionPanel(issue: String?, retry: () -> Unit, preview: (() -> Unit)?) {
-    Group {
-        Column(Modifier.fillMaxWidth().padding(vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("连接 HDS272S", fontWeight = FontWeight.Bold, fontSize = 21.sp)
-            Text(issue ?: "请检查 USB 连接", color = muted, fontSize = 15.sp,
-                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-            Button(onClick = retry, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                elevation = null) { Text("重新连接") }
-            if (preview != null) OutlinedButton(onClick = preview,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("进入示波器模拟") }
         }
     }
 }
@@ -528,8 +562,7 @@ fun MeterView(sample: MeterSample, tick: Int, busy: Boolean, rawMode: Boolean,
                 val rangeLabel = @Composable {
                     if (ranges.isNotEmpty()) {
                         key(fn, state.input) {
-                            Choice(state.range, ranges.map { it.title }, state.range, enabled = !busy) { target ->
-                                val action = ranges.first { it.targetRange == target }
+                            MeterRangeMenu(state.range, ranges, enabled = !busy) { action ->
                                 if (!action.matches(state)) send(action)
                             }
                         }
@@ -605,39 +638,56 @@ fun MeterView(sample: MeterSample, tick: Int, busy: Boolean, rawMode: Boolean,
 }
 
 @Composable
-private fun CapturePanel(enabled: Boolean, result: CaptureResult?, setCapture: (Boolean) -> Unit) {
+internal fun CapturePanel(enabled: Boolean, result: CaptureResult?, setCapture: (Boolean) -> Unit) {
     Group {
         KeyValue("自动捕获") {
-            if (result != null) Text(result.unit, color = muted, fontSize = 14.sp)
-            InstrumentSwitch("自动捕获", enabled, setCapture)
+            Crossfade(result?.unit, animationSpec = tween(150), label = "捕获单位") { unit ->
+                if (unit != null) Text(unit, color = muted, fontSize = 14.sp)
+            }
+            InstrumentSwitch("自动捕获", enabled, change = setCapture)
         }
-        if (enabled) {
-            Hairline()
-            BoxWithConstraints(Modifier.fillMaxWidth().padding(vertical = 14.dp)) {
-                val columns = if (maxWidth.value >= 296 * LocalDensity.current.fontScale) 4 else 2
-                val stats = listOf("最小" to result?.min, "平均" to result?.average,
-                    "最大" to result?.max, "波动" to result?.spread)
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    for (row in stats.chunked(columns)) {
-                        Row {
-                            for ((label, value) in row) {
-                                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Text(label, color = muted, fontSize = 13.sp)
-                                    Text(value ?: "—", Modifier.padding(top = 4.dp),
-                                        fontSize = 15.sp, fontWeight = FontWeight.Medium, color = if (value == null) muted else ink)
-                                }
+        AnimatedVisibility(
+            visible = enabled,
+            enter = expandVertically(tween(260), expandFrom = Alignment.Top) + fadeIn(tween(190)),
+            exit = shrinkVertically(tween(220), shrinkTowards = Alignment.Top) + fadeOut(tween(160))
+        ) {
+            // Stopping capture clears the live result immediately. Keep the last frame only for the exit.
+            var last by remember { mutableStateOf(result) }
+            if (enabled) SideEffect { last = result }
+            CaptureDetails(if (enabled) result else last, enabled, setCapture)
+        }
+    }
+}
+
+@Composable
+private fun CaptureDetails(result: CaptureResult?, enabled: Boolean, setCapture: (Boolean) -> Unit) {
+    Column(Modifier.fillMaxWidth()) {
+        Hairline()
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(vertical = 14.dp)) {
+            val columns = if (maxWidth.value >= 296 * LocalDensity.current.fontScale) 4 else 2
+            val stats = listOf("最小" to result?.min, "平均" to result?.average,
+                "最大" to result?.max, "波动" to result?.spread)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (row in stats.chunked(columns)) {
+                    Row {
+                        for ((label, value) in row) {
+                            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(label, color = muted, fontSize = 13.sp)
+                                Text(value ?: "—", Modifier.padding(top = 4.dp),
+                                    fontSize = 15.sp, fontWeight = FontWeight.Medium, color = if (value == null) muted else ink)
                             }
                         }
                     }
                 }
             }
-            Button(onClick = { setCapture(true) },
-                shape = androidx.compose.foundation.shape.RoundedCornerShape(50),
-                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp).heightIn(min = 50.dp),
-                elevation = null, colors = ButtonDefaults.buttonColors(
-                    backgroundColor = accent, contentColor = MaterialTheme.colors.onPrimary)) {
-                Text("重置", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-            }
+        }
+        Button(onClick = { setCapture(true) }, enabled = enabled,
+            shape = androidx.compose.foundation.shape.RoundedCornerShape(50),
+            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp).heightIn(min = 50.dp),
+            elevation = null, colors = ButtonDefaults.buttonColors(
+                backgroundColor = accent, contentColor = MaterialTheme.colors.onPrimary,
+                disabledBackgroundColor = accent, disabledContentColor = MaterialTheme.colors.onPrimary)) {
+            Text("重置", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
         }
     }
 }

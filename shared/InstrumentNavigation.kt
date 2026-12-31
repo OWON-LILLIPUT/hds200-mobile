@@ -31,24 +31,30 @@ import androidx.compose.ui.unit.sp
 @Composable
 internal fun InstrumentFrame(
     page: Page, connected: Boolean, select: (Page) -> Unit,
-    modifier: Modifier = Modifier, exitPreview: (() -> Unit)? = null, notice: String? = null,
+    modifier: Modifier = Modifier, exitPreview: (() -> Unit)? = null, notice: String? = null, running: Boolean? = null,
+    device: DeviceSession? = null, disconnect: (() -> Unit)? = null, syncing: Boolean = false,
+    onResumeScope: (() -> Unit)? = null,
     content: @Composable () -> Unit
 ) {
-    Column(modifier.widthIn(max = 1080.dp).fillMaxSize()
-        .padding(horizontal = 10.dp).padding(top = if (exitPreview == null) 12.dp else 4.dp, bottom = 6.dp)) {
-        Box(Modifier.padding(horizontal = 5.dp)) { Header(connected, exitPreview) }
-        Spacer(Modifier.height(if (exitPreview == null) 14.dp else 6.dp))
-        Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
-            content()
-            if (notice != null) OperationToast(notice, Modifier.align(Alignment.BottomCenter))
+    DeviceSheetHost(modifier.fillMaxSize(), device, disconnect) { more ->
+        Column(Modifier.widthIn(max = 1080.dp).fillMaxSize()
+            .padding(horizontal = 10.dp, vertical = 4.dp)) {
+            Header(page, connected, exitPreview, running, syncing, onResumeScope, more)
+            Spacer(Modifier.height(4.dp))
+            Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
+                content()
+                if (notice != null) OperationToast(notice, Modifier.align(Alignment.BottomCenter))
+            }
+            if (connected) {
+                Spacer(Modifier.height(10.dp))
+                InstrumentNavigation(page, select)
+            }
         }
-        Spacer(Modifier.height(10.dp))
-        InstrumentNavigation(page, connected, select)
     }
 }
 
 @Composable
-private fun InstrumentNavigation(page: Page, connected: Boolean, select: (Page) -> Unit) {
+private fun InstrumentNavigation(page: Page, select: (Page) -> Unit) {
     val target = page.ordinal.toFloat()
     val leading by animateFloatAsState(target, spring(.88f, 480f), label = "导航前缘")
     val trailing by animateFloatAsState(target, spring(.9f, 280f), label = "导航后缘")
@@ -71,7 +77,7 @@ private fun InstrumentNavigation(page: Page, connected: Boolean, select: (Page) 
                 val color = if (selected) signalGreen else muted
                 Column(Modifier.weight(1f).fillMaxHeight().heightIn(min = 56.dp)
                     .clip(RoundedCornerShape(20.dp))
-                    .selectable(selected, enabled = connected, role = Role.Tab) {
+                    .selectable(selected, role = Role.Tab) {
                         if (!selected) select(item)
                     }.padding(top = 9.dp, bottom = 3.dp),
                     verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.Top),

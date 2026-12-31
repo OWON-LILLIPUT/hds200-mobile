@@ -26,7 +26,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -57,9 +56,9 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 internal const val triggerLevelPath = ":TRIGger:EDGe:LEVel"
-private const val sourcePath = ":TRIGger:SOURce"
-private const val edgePath = ":TRIGger:EDGe"
-private const val modePath = ":TRIGger:SWEep"
+internal const val sourcePath = ":TRIGger:SOURce"
+internal const val edgePath = ":TRIGger:EDGe"
+internal const val modePath = ":TRIGger:SWEep"
 private val edges = mapOf("RISe" to "上升沿", "FALL" to "下降沿")
 private val sources = mapOf("CH1" to "CH1", "CH2" to "CH2")
 
@@ -116,7 +115,7 @@ internal fun TriggerPanel(frame: Screen, targets: Map<String, String>, preview: 
             draft = null
             focus.clearFocus()
         }
-        Group(scopeSettingsShape) {
+        Column(Modifier.fillMaxWidth()) {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val available = maxWidth.value / LocalDensity.current.fontScale
                 val narrow = available < 308
@@ -190,21 +189,19 @@ internal fun TriggerPanel(frame: Screen, targets: Map<String, String>, preview: 
                 if (draft != null) reset()
                 motion.move(it)
             }
-            if (!preview) {
-                Hairline()
-                val enabled = !busy
-                val edge = targets[edgePath] ?: frame.edge
-                val mode = targets[modePath] ?: frame.sweep
-                BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 4.dp)) {
-                    val stacked = maxWidth.value < 260 * LocalDensity.current.fontScale
-                    @Composable fun Items(item: Modifier) {
-                        TriggerMenu("触发源", source, sources, item, enabled, sourcePath, send)
-                        TriggerMenu("触发方向", edge, edges, item, enabled, edgePath, send)
-                        TriggerMenu("触发模式", mode, triggerModes, item, enabled, modePath, send)
-                    }
-                    if (stacked) Column { Items(Modifier.fillMaxWidth()) }
-                    else Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) { Items(Modifier.weight(1f)) }
+            Spacer(Modifier.height(4.dp))
+            val enabled = !busy
+            val edge = targets[edgePath] ?: frame.edge
+            val mode = targets[modePath] ?: frame.sweep
+            BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+                val stacked = maxWidth.value < 260 * LocalDensity.current.fontScale
+                @Composable fun Items(item: Modifier) {
+                    TriggerMenu("触发源", source, sources, item, enabled, sourcePath, send)
+                    TriggerMenu("触发方向", edge, edges, item, enabled, edgePath, send)
+                    TriggerMenu("触发模式", mode, triggerModes, item, enabled, modePath, send)
                 }
+                if (stacked) Column { Items(Modifier.fillMaxWidth()) }
+                else Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) { Items(Modifier.weight(1f)) }
             }
         }
     }
@@ -242,7 +239,7 @@ private fun TriggerRuler(value: Double?, step: java.math.BigDecimal?, motion: Tr
     @Composable fun Side(delta: Int) {
         TriggerButton(if (delta < 0) "降低电平" else "提高电平", Modifier.width(48.dp), enabled,
             { adjust(value, delta) }) { tint ->
-            Canvas(Modifier.size(32.dp).background(segmentTrackColor, RoundedCornerShape(50)).padding(9.dp)) {
+            Canvas(Modifier.size(36.dp).background(scopeStepFill, RoundedCornerShape(50)).padding(11.dp)) {
                 drawLine(tint, Offset(0f, center.y), Offset(size.width, center.y), 2.dp.toPx(), StrokeCap.Round)
                 if (delta > 0) drawLine(tint, Offset(center.x, 0f), Offset(center.x, size.height), 2.dp.toPx(), StrokeCap.Round)
             }
@@ -306,7 +303,7 @@ private fun TriggerMenu(label: String, raw: String, options: Map<String, String>
         "CH2" -> traceColors[1]
         else -> null
     }
-    val shape = segmentSelectionShape
+    val shape = RoundedCornerShape(50)
     val expanded = open && enabled
     val accent = tint ?: triggerColor
     val angle by animateFloatAsState(if (expanded) 180f else 0f, tween(150))
@@ -318,20 +315,12 @@ private fun TriggerMenu(label: String, raw: String, options: Map<String, String>
                 tint != null -> .085f
                 else -> 0f
             }
-            val top = accent.copy(alpha = wash).compositeOver(Color(0xff34373d))
-            val bottom = accent.copy(alpha = wash).compositeOver(Color(0xff202226))
-            val stroke = when {
-                highlighted -> accent.copy(alpha = .85f)
-                tint != null -> tint.copy(alpha = .38f)
-                else -> Color(0xff56595f)
-            }
+            val fill = accent.copy(alpha = wash).compositeOver(scopeOptionFill)
             val foreground = tint ?: if (highlighted) accent else ink
             Row(Modifier.fillMaxWidth().heightIn(min = 39.dp)
                 .graphicsLayer { alpha = if (enabled) 1f else .59f }
-                .shadow(if (expanded) 0.dp else 2.dp, shape)
-                .background(Brush.verticalGradient(if (expanded) listOf(bottom, top) else listOf(top, bottom)), shape)
-                .border(1.dp, Brush.verticalGradient(listOf(stroke,
-                    if (highlighted) stroke else stroke.copy(alpha = .32f))), shape)
+                .background(fill, shape)
+                .then(if (highlighted) Modifier.border(1.dp, accent, shape) else Modifier)
                 .padding(horizontal = 4.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
                 Text(title, color = foreground, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)

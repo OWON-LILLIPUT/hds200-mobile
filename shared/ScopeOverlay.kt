@@ -16,18 +16,14 @@ import androidx.compose.ui.zIndex
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.*
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.*
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
-import kotlin.math.abs
 import kotlin.math.roundToInt
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -98,37 +94,6 @@ internal data class TriggerWindow(val center: Float, val width: Float, val secon
         return time(center - width / 2) + " … " + time(center + width / 2)
     }
 }
-
-@Composable
-internal fun BoxWithConstraintsScope.TimeHandle(window: TriggerWindow, move: ((Int) -> Unit)?) {
-    if (move == null) return
-    val latest by rememberUpdatedState(move)
-    val position by rememberUpdatedState(window.center)
-    val width = constraints.maxWidth.toFloat()
-    val touch = with(LocalDensity.current) { 48.dp.toPx() }
-    val x = width * (.5f - window.center / window.width)
-    val start = (x - touch / 2).coerceIn(0f, maxOf(0f, width - touch))
-    Box(Modifier.offset { IntOffset(start.roundToInt(), 0) }.size(48.dp)
-        .semantics { contentDescription = "水平触发位置"; stateDescription = window.interval }
-        .pointerInput(width, window.width) {
-            awaitEachGesture {
-                val down = awaitFirstDown()
-                down.consume()
-                var code = position
-                while (true) {
-                    val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
-                    val dx = change.position.x - change.previousPosition.x
-                    change.consume()
-                    if (dx != 0f) {
-                        code -= dx * window.width / width
-                        latest(code.roundToInt())
-                    }
-                    if (!change.pressed) break
-                }
-            }
-        })
-}
-
 
 // HDS272S V11.1.2 trigger glyphs, one byte per row, most significant bit on the left.
 private val risingEdge = intArrayOf(0x0f, 0x08, 0x08, 0x1c, 0x3e, 0x08, 0x08, 0xf8)
@@ -263,18 +228,14 @@ internal fun ScopeScales(frame: Screen, view: ScopeInspection, locked: Boolean,
 }
 
 @Composable
-internal fun ScopeMarkers(frame: Screen, view: ScopeInspection, device: ScopeAdjustments?, locked: Boolean,
-                          wheel: WheelVisibility, send: (Setting) -> Unit) {
+internal fun ScopeMarkers(frame: Screen, view: ScopeInspection, device: ScopeAdjustments?) {
     val axes = view.axes(frame, device).second
     val live = view.measure == null
-    val latest by rememberUpdatedState(frame)
-    val transmit by rememberUpdatedState(send)
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val height = constraints.maxHeight.toFloat()
         if (height <= 0f) return@BoxWithConstraints
         val density = LocalDensity.current
         val edge = with(density) { 9.dp.toPx() }
-        val touch = with(density) { 48.dp.toPx() }
         val origins = frame.channels.mapIndexed { i, channel ->
             val axis = axes[i]
             height * (.5f + axis.shift - (channel.offset ?: 0) * axis.zoom / (8 * codesPerDivision))
@@ -286,22 +247,18 @@ internal fun ScopeMarkers(frame: Screen, view: ScopeInspection, device: ScopeAdj
             val transform = axes[index]
             val origin = origins[index]
             val pixels = height * transform.zoom / axis.visibleCodes
-            val enabled = !locked && live && device?.changingScale(axis, frame) != true
             for (trigger in listOf(false, true)) {
                 if (trigger && frame.source != trace.name) continue
                 val level = if (!trigger) 0.0 else
                     (if (live) device?.triggerLevel(frame) else null) ?: quantity(frame.level) ?: continue
                 val raw = origin - (level * codesPerDivision / scale).toFloat() * pixels
                 val y = raw.coerceIn(edge, maxOf(edge, height - edge))
-                val other = 1 - index
-                val nearby = !trigger && frame.channels.getOrNull(other)?.data?.isNotEmpty() == true &&
-                    abs(origins[other].coerceIn(edge, maxOf(edge, height - edge)) - y) < touch
-                // Keep adjacent labels directly draggable even when their padded targets overlap.
-                val hitHeight = if (nearby) edge * 2 else touch
+                val hitHeight = edge * 2
                 val tint = if (trigger) triggerColor else traceColors[index]
                 val label = if (trigger) "触发电平" else "${trace.name} 偏置"
                 val top = (y - hitHeight / 2).coerceIn(0f, maxOf(0f, height - hitHeight)).roundToInt()
-                var dragging by remember(index, trigger) { mutableStateOf(false) }
+                val dragging = if (trigger) view.dragging == PlotRegion.TRIGGER
+                    else view.dragging == PlotRegion.CHANNEL && view.channel(frame) == index
                 val position = if (live && device != null) device.projectedPosition(frame, axis)
                     else ((.5f - origin / height) * axis.visibleCodes).roundToInt()
                 val value = if (trigger && trace.unit == "V") triggerDisplay(level).run { "$digits $unit" }
@@ -313,76 +270,13 @@ internal fun ScopeMarkers(frame: Screen, view: ScopeInspection, device: ScopeAdj
                     Text("$label  $value", Modifier.align(Alignment.TopCenter).background(plotBackground)
                         .padding(6.dp), color = tint, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                 }
-                val currentY by rememberUpdatedState(y)
-                val currentOrigin by rememberUpdatedState(origin)
-                val drag = if (!enabled) Modifier else Modifier.pointerInput(axis, trigger, height, scale, pixels, device) {
-                    awaitEachGesture {
-                        val down = awaitFirstDown()
-                        down.consume()
-                        var target = currentY
-                        var last = target
-                        try {
-                            while (true) {
-                                val event = awaitPointerEvent()
-                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                if (change.isConsumed || event.changes.size > 1) break
-                                val dy = change.position.y - change.previousPosition.y
-                                change.consume()
-                                target = (target + dy).coerceIn(0f, height)
-                                if (abs(target - last) >= pixels * .5f) {
-                                    dragging = true
-                                    wheel.expanded = false
-                                    if (trigger) {
-                                        val codes = ((currentOrigin - target) / pixels).roundToInt()
-                                        val volts = adjustedTrigger(0.0, triggerStep(scale), codes)
-                                        if (device == null) {
-                                            transmit(Setting(":TRIGger:EDGe:LEVel", number(volts) + "V"))
-                                        } else if (device.triggerLevel(latest) != volts) {
-                                            device.add(ScopeAdjustment.Trigger(axis, volts))
-                                        }
-                                    } else {
-                                        view.selected = index
-                                        if (device != null) {
-                                            val codes = ((.5f - target / height) * axis.visibleCodes).roundToInt()
-                                            device.drag(latest, axis, codes - device.projectedPosition(latest, axis))
-                                        } else {
-                                            view.vertical[index] = view.vertical[index].transform((target - last) / height, 1f)
-                                        }
-                                    }
-                                    last = target
-                                }
-                                if (!change.pressed) break
-                            }
-                        } finally {
-                            dragging = false
-                        }
-                    }
-                }
                 Box(Modifier.align(if (trigger) Alignment.TopEnd else Alignment.TopStart)
                     .zIndex(if (!trigger && view.channel(frame) == index) 1f else 0f)
                     .offset { IntOffset(0, top) }
-                    .size(48.dp, with(density) { hitHeight.toDp() }).semantics { contentDescription = label; stateDescription = value }.then(drag)) {
-                    val inset = with(density) { (y - top - edge).toDp() }
-                    Box(Modifier.align(if (trigger) Alignment.TopEnd else Alignment.TopStart)
-                        .offset(y = inset).size(22.dp, 18.dp), contentAlignment = Alignment.Center) {
-                        Canvas(Modifier.fillMaxSize()) {
-                            val start = if (trigger) size.width else 0f
-                            val tip = size.width - start
-                            val body = start + (tip - start) * .72f
-                            drawPath(Path().apply {
-                                moveTo(start, 0f)
-                                lineTo(body, 0f)
-                                lineTo(tip, center.y)
-                                lineTo(body, size.height)
-                                lineTo(start, size.height)
-                                close()
-                            }, tint)
-                        }
-                        Text(if (trigger) "T" else (index + 1).toString(),
-                            Modifier.offset(x = if (trigger) 2.dp else (-2).dp),
-                            color = plotBackground, fontSize = with(density) { 11.dp.toSp() }, fontWeight = FontWeight.Bold)
-                    }
+                    .size(48.dp, with(density) { hitHeight.toDp() }).semantics { contentDescription = label; stateDescription = value }) {
+                    // Channel tags are drawn with the traces. Retain their accessibility labels.
                 }
+                if (trigger) Canvas(Modifier.fillMaxSize()) { drawTriggerTag(raw, frame.edge) }
             }
         }
     }

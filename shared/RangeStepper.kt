@@ -5,6 +5,7 @@ import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -71,6 +72,8 @@ internal fun RangeStepper(label: String, labels: List<String>, selected: Int,
                     bounce.animateTo(0f, spring(.42f, 320f), initialVelocity = delta * 120f)
                 }
             }, contentAlignment = Alignment.Center) {
+            val sideFocused by interaction.collectIsFocusedAsState()
+            if (sideFocused) Box(Modifier.size(36.dp).border(1.dp, ink, CircleShape))
             Canvas(Modifier.size(16.dp).graphicsLayer {
                 val approach = (offset * delta - 8f).coerceAtLeast(0f)
                 translationX = (delta * approach * .55f).dp.toPx()

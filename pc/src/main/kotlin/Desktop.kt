@@ -16,31 +16,47 @@ class DesktopWire : Wire {
         output.write(command)
         output.newLine()
         output.flush()
-        return input.readLine() ?: error("USB 连接失败，请检查接线及其他程序是否占用仪表")
+        val reply = input.readLine() ?: error("USB 通信失败，请检查接线及其他程序是否占用仪表")
+        if (reply == "!USB_NOT_FOUND") throw UsbNotFound()
+        return reply
     }
 
     override fun close() {
-        process.outputStream.close()
-        process.destroy()
+        try { process.outputStream.close() } finally { process.destroy() }
     }
 }
 
 fun main(args: Array<String>) = application {
     val startExpanded = "--scope-detail" in args
     val previewAvailable = "--scope-preview" in args
+    val manual = "--manual-connect" in args
+    val connectUsb = "--connect-usb" in args
     val edition = remember { args.firstOrNull { it.startsWith("--acceptance=") }?.substringAfter('=') }
     var preview by remember { mutableStateOf(previewAvailable) }
     var status by remember { mutableStateOf("三合一验收") }
     val title = if (preview) "示波器 · 模拟" else status
-    val state = rememberWindowState(size = if (startExpanded) DpSize(840.dp, 420.dp) else DpSize(420.dp, 840.dp),
-        position = if (startExpanded) WindowPosition(Alignment.Center) else WindowPosition.PlatformDefault)
-    Window(onCloseRequest = ::exitApplication, title = listOfNotNull("OpenHDS Mobile", title, edition).joinToString(" · "),
+    val state = rememberWindowState(size = if (startExpanded && !manual) DpSize(840.dp, 420.dp) else DpSize(420.dp, 840.dp),
+        position = when {
+            manual || connectUsb -> WindowPosition(Alignment.CenterEnd)
+            startExpanded -> WindowPosition(Alignment.Center)
+            else -> WindowPosition.PlatformDefault
+        })
+    Window(onCloseRequest = ::exitApplication, title = listOfNotNull(appDisplayName, title, edition).joinToString(" · "),
         state = state) {
-        CompositionLocalProvider(LocalScopeWindow provides window) {
+        val presetFolder = remember {
+            val root = System.getenv("LOCALAPPDATA") ?: System.getProperty("user.home")
+            java.io.File(root, "OpenHDS-Android/signal-presets")
+        }
+        CompositionLocalProvider(LocalScopeWindow provides window, LocalSignalPresetFolder provides presetFolder) {
             if (preview) ScopePreview(startExpanded, scopeWindow = { LandscapeWindow(state) }) { preview = false }
             else MeterPanel(onRead = { status = it }, scopeWindow = { LandscapeWindow(state) },
                 returnToPreview = if (previewAvailable) ({ preview = true }) else null,
-                startScopeDetail = startExpanded, connect = ::DesktopWire)
+                startScopeDetail = startExpanded,
+                link = remember {
+                    val direct = !manual && (startExpanded || previewAvailable || connectUsb)
+                    UsbLink(initial = if (direct) UsbPhase.Checking else UsbPhase.Idle)
+                },
+                prepare = { ::DesktopWire })
         }
     }
 }

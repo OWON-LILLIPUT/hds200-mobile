@@ -280,17 +280,7 @@ internal fun ScopeDetail(screen: Screen, busy: Boolean, exit: () -> Unit,
         val width = scopeColumns / time.zoom
         TriggerWindow(offset - time.shift * width, width, (quantity(frame.timebase) ?: return@let null) / codesPerDivision)
     }
-    val move: ((Int) -> Unit)? = when {
-        busy || locked || span != null || window == null || frame.runStatus.equals("SCAN", true) -> null
-        adjustments == null -> { target ->
-            view.time = view.time.transform((window.center - target) / window.width, 1f)
-        }
-        adjustments.changingScale(ScopeDeviceAxis.TIME, frame) -> null
-        else -> { target ->
-            val delta = target - adjustments.projectedPosition(frame, ScopeDeviceAxis.TIME)
-            if (delta != 0) adjustments.drag(frame, ScopeDeviceAxis.TIME, delta)
-        }
-    }
+    val trigger = rememberPlotTrigger(screen, view, adjustments, measurements.preview, send)
     InstrumentTheme {
         Column(Modifier.fillMaxSize().background(plotBackground)) {
             BoxWithConstraints(Modifier.fillMaxWidth().background(scopePanelBackground)
@@ -376,7 +366,7 @@ internal fun ScopeDetail(screen: Screen, busy: Boolean, exit: () -> Unit,
                 }
             }
             ScopeMeasurementLayout(frame, measurements, controlModifier, Modifier.weight(1f)) {
-                ScopePlot(screen, view, adjustments, resetLabel, reset, locked || busy)
+                ScopePlot(screen, view, adjustments, resetLabel, reset, locked || busy, trigger = trigger)
                 if (channel != null && span == null) {
                     ScopePlotFrequency(channel.name, index, measurements.headerFrequency(frame, index),
                         measurements.showingPrevious(index), window, controlModifier)
@@ -386,9 +376,8 @@ internal fun ScopeDetail(screen: Screen, busy: Boolean, exit: () -> Unit,
                 Box(controlModifier) {
                     ScopeSideControls(frame, view, busy, adjustments, wheel, locked, send)
                 }
-                if (window != null) TimeHandle(window, move)
                 Box(controlModifier) {
-                    ScopeMarkers(frame, view, adjustments, locked || busy, wheel, send)
+                    ScopeMarkers(frame, view, adjustments)
                 }
                 if (span == null && index >= 0) ScopeMeasurementTray(frame, measurements, index, locked, controlModifier)
                 notice?.let { message ->
@@ -525,7 +514,8 @@ internal fun ScopeCursorReadings(channel: Trace?, span: ScopeMeasure) {
 
 @Composable
 internal fun ScopePlot(live: Screen, view: ScopeInspection, adjustments: ScopeAdjustments?, resetLabel: String,
-                      reset: () -> Unit, locked: Boolean, card: Boolean = false, preview: Boolean = adjustments == null) {
+                      reset: () -> Unit, locked: Boolean, card: Boolean = false, preview: Boolean = adjustments == null,
+                      trigger: TriggerMotion?) {
     val frame = view.displayed(live)
     val range = view.measure
     val text = rememberTextMeasurer()
@@ -533,9 +523,9 @@ internal fun ScopePlot(live: Screen, view: ScopeInspection, adjustments: ScopeAd
     val tagA = remember(text, labelStyle) { text.measure("A", labelStyle) }
     val tagB = remember(text, labelStyle) { text.measure("B", labelStyle) }
     val density = LocalDensity.current
-    val triggerTag = remember(text, density) {
+    val tags = remember(text, density) {
         val style = labelStyle.copy(fontSize = with(density) { 10.dp.toSp() })
-        text.measure("T", style)
+        listOf("T", "1", "2").map { text.measure(it, style) }
     }
     Canvas(Modifier.fillMaxSize().scopeGrid().semantics {
         contentDescription = "波形"
@@ -562,7 +552,7 @@ internal fun ScopePlot(live: Screen, view: ScopeInspection, adjustments: ScopeAd
                 })
             }
         }
-    }.then(if (locked) Modifier else Modifier.inspectWaveform(view, live, adjustments, card))) {
+    }.then(if (locked) Modifier else Modifier.inspectWaveform(view, live, adjustments, card, trigger))) {
         val (time, vertical) = view.axes(frame, adjustments)
         if (range != null) {
             val left = size.width * view.time.fractionAt(minOf(range.a, range.b))
@@ -570,20 +560,20 @@ internal fun ScopePlot(live: Screen, view: ScopeInspection, adjustments: ScopeAd
             drawRect(cursorTint.copy(alpha = .10f), Offset(left, 0f), Size(right - left, size.height))
         }
         drawTraces(frame, time, vertical)
+        if (range == null || !card) {
+            val zeros = frame.channels.mapIndexed { index, trace ->
+                if (trace.data.isEmpty()) null else {
+                    val axis = vertical[index]
+                    size.height * (.5f + axis.shift - (trace.offset ?: 0) * axis.zoom / (8 * codesPerDivision))
+                }
+            }
+            zeros.forEachIndexed { index, zero ->
+                if (zero != null) drawChannelTag(zero, zeros.getOrNull(1 - index), index, tags[index + 1])
+            }
+        }
         frame.horizontalOffset?.let { offset ->
             val x = size.width * time.fractionAt(scopeColumns / 2 - offset)
-            val edge = 6.dp.toPx()
-            val anchor = x.coerceIn(edge, maxOf(edge, size.width - edge))
-            val marker = Path().apply {
-                moveTo(anchor - edge, 0f)
-                lineTo(anchor + edge, 0f)
-                lineTo(anchor + edge, edge * 2)
-                lineTo(x.coerceIn(0f, size.width), edge * 2.7f)
-                lineTo(anchor - edge, edge * 2)
-                close()
-            }
-            drawPath(marker, triggerColor)
-            drawText(triggerTag, topLeft = Offset(anchor - triggerTag.size.width / 2f, 0f))
+            drawTimeTag(x, tags.first())
         }
         if (range != null) clipRect {
             val channel = view.channel(frame)

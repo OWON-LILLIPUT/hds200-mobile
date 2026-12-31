@@ -8,6 +8,18 @@ class ScopePreviewTest {
     private val preview = ScopeMeasurements(preview = true)
     private val screen = previewScreen(0.0)
 
+    @Test fun triggerMenusUpdateOnlyLocalSettingsAndResetTogether() {
+        val settings = defaults.apply(Setting(sourcePath, "CH2"))
+            .apply(Setting(edgePath, "FALL"))
+            .apply(Setting(modePath, "SINGle"))
+        val frame = previewScreen(0.0, settings)
+        assertEquals("CH2", frame.source)
+        assertEquals("FALL", frame.edge)
+        assertEquals("SINGle", frame.sweep)
+        assertEquals(screen.running, frame.running)
+        assertEquals(defaults, settings.apply(scopeAutoSet))
+    }
+
     @Test fun previewNeverSchedulesUsbQueriesOrConsumesDeviceReplies() {
         val header = ScopeHeader(screen, listOf(true, true))
         val real = ScopeMeasurements()

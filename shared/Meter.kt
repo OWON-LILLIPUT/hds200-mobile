@@ -33,7 +33,7 @@ data class Reading(
 fun parseReading(reply: String): Reading {
     val line = reply.lineSequence().first()
     if (line.startsWith("# dmm off mode=")) return Reading()
-    require(line.startsWith("# dmm ")) { "未收到 OpenHDS 万用表数据" }
+    require(line.startsWith("# dmm ")) { "未收到万用表数据" }
     val fields = Regex("""(\w+)=(\S+)""").findAll(line).associate { it.groupValues[1] to it.groupValues[2] }
     fun flag(key: String) = when (fields[key]) {
         "1" -> true
@@ -170,11 +170,9 @@ fun Reading.actions(): List<Action> = buildList {
 }
 
 class Meter(private val wire: Wire) {
-    fun identify(): String {
-        val identity = wire.exchange("*IDN?").trim().split(',')
-        require(identity.getOrNull(0) == "OWON" && identity.getOrNull(1) == "HDS272S") { "请连接 OWON HDS272S" }
-        return identity[1]
-    }
+    fun identify(): String = identity().model
+
+    internal fun identity() = DeviceIdentity.parse(wire.exchange("*IDN?"))
 
     fun read(): Reading = parseReading(wire.exchange(":DECode? M"))
 

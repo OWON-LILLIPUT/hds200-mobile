@@ -1,4 +1,4 @@
-# OpenHDS Android
+# hds200-mobile
 
 用 Android 手机通过 **USB OTG** 连接 **OWON HDS272S**，查看双通道波形、记录万用表读数，或调整信号发生器输出。
 
@@ -6,7 +6,11 @@ Connect an **OWON HDS272S** to your Android phone over **USB OTG** to view two s
 
 **[下载 APK · Download APK](https://github.com/OWON-LILLIPUT/OpenHDS-Android/raw/refs/heads/main/OpenHDS.apk)** · [中文指南](#中文指南) · [English guide](#english-guide) · [Windows](#windows)
 
-OpenHDS Mobile **v0.2** · Android 13+ · 调试版 / Debug build · 中文界面 / Chinese UI
+当前源码构建的应用名为 **hds200-mobile**，上方下载包仍显示 **OpenHDS Mobile**。
+
+Source builds use **hds200-mobile**. The APK linked above still displays **OpenHDS Mobile**.
+
+**v0.2** · Android 13+ · 调试版 / Debug build · 中文界面 / Chinese UI
 
 | 示波器 · Oscilloscope | 万用表 · Multimeter | 信号发生器 · Generator |
 | :---: | :---: | :---: |
@@ -24,8 +28,8 @@ The three views above use sample data. The Windows client captured the waveform 
 
 1. 准备一台 **OWON HDS272S**、一部支持 USB OTG 的 Android 13 或更高版本手机，以及可传输数据的 USB 线。按手机接口选用 OTG 转接头。
 2. 在手机上[下载 OpenHDS.apk](https://github.com/OWON-LILLIPUT/OpenHDS-Android/raw/refs/heads/main/OpenHDS.apk)，打开下载的文件，按系统提示安装 **OpenHDS Mobile**。
-3. 开启仪器电源。手机如有 OTG 开关，先打开，再用数据线连接仪器。打开应用，在系统弹窗中允许 USB 访问。
-4. 右上角出现绿色圆点和 **HDS272S · USB** 后，应用会显示仪器当前模式。点击顶部标签可切换仪器模式。
+3. 开启仪器电源。手机如有 OTG 开关，先打开，再用数据线连接仪器。在首页点 **连接设备**，进入 USB 连接页开始检测。如需授权，点 **允许 USB 访问**，在系统弹窗中确认。
+4. 应用校验仪器型号并读取当前模式后进入仪表页。底部标签可切换仪器模式，右上角 **…** 可查看设备信息或断开连接。首页波形仅为示意。
 
 ### 从哪里开始
 
@@ -41,7 +45,7 @@ The three views above use sample data. The Windows client captured the waveform 
 
 **连接排查**
 
-如果显示「USB 未连接」，检查 OTG 开关和数据线，关闭占用仪器的其他程序，重新插线并允许 USB 访问，再点 **重新连接**。万用表读数依赖仪器固件支持 OpenHDS 的 `:DECode? M` 查询。如果示波器正常、万用表提示「未收到 OpenHDS 万用表数据」，请检查固件是否支持该指令。
+未检测到仪器时，检查 OTG 开关和数据线，关闭占用仪器的其他程序，重新插线后点 **重新检测**。拒绝过 USB 访问时点 **重新授权**，主动断开后回到首页。连接页左上角可返回首页并停止本次尝试。点连接页右上角的 **连接帮助** 或首页的问号可查看接线指南。万用表读数依赖仪器固件支持 OpenHDS 的 `:DECode? M` 查询。如果示波器正常、万用表提示「未收到 OpenHDS 万用表数据」，请检查固件是否支持该指令。
 
 ## English guide
 
@@ -49,8 +53,8 @@ The three views above use sample data. The Windows client captured the waveform 
 
 1. Use an **OWON HDS272S**, an **Android 13 or newer** phone with USB host (OTG) support, and a USB data cable. Use an OTG adapter if the connectors require one.
 2. [Download OpenHDS.apk](https://github.com/OWON-LILLIPUT/OpenHDS-Android/raw/refs/heads/main/OpenHDS.apk) on your phone. Open the file and follow the Android prompts to install **OpenHDS Mobile**.
-3. Power on the instrument. Enable OTG if your phone has a separate switch, connect the cable, open the app, and allow USB access when prompted.
-4. A green dot beside **HDS272S · USB** confirms the connection. The app opens in the instrument’s current mode. Selecting a tab also changes the mode on the instrument.
+3. Power on the instrument. Enable OTG if your phone has a separate switch and connect the cable. Tap **连接设备** on the home screen to start detection on the USB page. If needed, tap **允许 USB 访问** and approve the Android USB request.
+4. After verifying the model, the app opens in the instrument’s current mode. The bottom tabs switch instrument modes. Use **…** to view device information or disconnect. The home screen waveform is decorative.
 
 ### Using the Chinese controls
 
@@ -66,15 +70,15 @@ The three views above use sample data. The Windows client captured the waveform 
 
 **Troubleshooting**
 
-If you see “USB 未连接” (USB disconnected), check OTG and the data cable, close any other program using the instrument, reconnect and grant USB access. Tap **重新连接** (reconnect). If the scope works but the meter reports “未收到 OpenHDS 万用表数据”, check that the instrument firmware supports the OpenHDS `:DECode? M` query for meter readings.
+If detection fails, check OTG and the data cable, close any other program using the instrument and tap **重新检测**. Use **重新授权** after a permission denial. Disconnecting or going back from the USB page returns to the home screen. Tap **连接帮助** on the connection page or the question mark on the home screen to open the wiring guide. If the scope works but the meter reports “未收到 OpenHDS 万用表数据”, check that the instrument firmware supports the OpenHDS `:DECode? M` query for meter readings.
 
 ## Android Studio 离线调试 · Offline debugging
 
-在原项目选择 `app` 的 debug 变体和 Medium Phone，点击 Run。Android 模拟器（ranchu 或 goldfish）默认进入「示波器 · 模拟数据」。调试版真机默认走 USB，未连接时可点「进入示波器模拟」。发布版只走 USB。
+在原项目选择 `app` 的 debug 变体和 Medium Phone，点击 Run。模拟器与真机都从首页启动。调试版可点「进入示波器模拟」查看模拟数据。发布版只走 USB。
 
 CH1 为 12.5 kHz 正弦波，CH2 为 6.25 kHz 方波。竖屏点波形或通道行选中通道，拖动平移、双指缩放仅改变本地视图，双击复位。点「游标」图标或长按定格测量，点「全屏」进入横屏。点「测量」按通道勾选，底栏单击切换通道、双击开关。暂停冻结相位，AUTO 恢复默认设置。测量按完整周期计算，游标读取屏幕选区。固定 1× 探头，触发电平仅作标记，不模拟真实触发、方波边沿时间、万用表或信号发生器。返回竖屏点「切换到 USB」才会尝试连接仪器。模拟器不能验证真机 OTG 或 USB 授权。
 
-Run the debug `app` on Medium Phone for an offline scope. Tap a trace to select it, drag or pinch to inspect it locally, or long press for cursors. Use the full-screen button for landscape mode. Return to portrait and choose USB to leave simulation. Physical devices default to USB. Release builds have no simulation entry.
+Run the debug `app` on Medium Phone and tap **进入示波器模拟** on the home screen for an offline scope. Tap a trace to select it, drag or pinch to inspect it locally, or long press for cursors. Use the full-screen button for landscape mode. Return to portrait and choose USB to leave simulation. Release builds have no simulation entry.
 
 ## Windows
 
@@ -88,8 +92,14 @@ py -3.12 -m pip install --target pc/.python-deps -r pc/requirements.txt
 # 模拟示波器 / Scope preview
 .\OpenHDS.cmd --scope-preview
 
-# 连接仪器 / Connect to an instrument
+# 首页点「连接设备」开始检测 / Choose 连接设备 on the home screen to start detection
 .\OpenHDS.cmd
+
+# 右侧验收窗口，从首页启动 / Open the home screen on the right
+.\OpenHDS.cmd --manual-connect
+
+# 直接进入连接页并检测 USB / Open the connection page and check USB immediately
+.\OpenHDS.cmd --connect-usb
 ```
 
 ## 从源码构建 · Build from source

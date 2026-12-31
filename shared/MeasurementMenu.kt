@@ -49,7 +49,8 @@ private fun Modifier.menuShadow() = drawWithCache {
 }
 
 @Composable
-internal fun InstrumentMenuPane(modifier: Modifier, opacity: Float, content: @Composable ColumnScope.() -> Unit) {
+internal fun InstrumentMenuPane(modifier: Modifier, opacity: Float, rimWidth: Dp = 1.4.dp,
+                                content: @Composable ColumnScope.() -> Unit) {
     val light = MaterialTheme.colors.isLight
     val surface = MaterialTheme.colors.surface
     val rim = Brush.linearGradient(listOf(
@@ -65,7 +66,7 @@ internal fun InstrumentMenuPane(modifier: Modifier, opacity: Float, content: @Co
     Surface(modifier.menuShadow(),
         shape = panelShape,
         color = surface.copy(alpha = opacity),
-        border = BorderStroke(1.4.dp, rim)) {
+        border = BorderStroke(rimWidth, rim)) {
         Column(Modifier.background(frost).verticalScroll(rememberScrollState())
             .selectableGroup().padding(8.dp)) {
             content()

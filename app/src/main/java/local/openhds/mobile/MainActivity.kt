@@ -26,42 +26,50 @@ import androidx.compose.ui.Modifier
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 private const val ACCESS = "local.openhds.mobile.USB"
 
 class MainActivity : ComponentActivity() {
     private val usb by lazy { getSystemService(UsbManager::class.java) }
-    private var revision by mutableIntStateOf(0)
+    private val link = UsbLink(phone = true)
+    private val instance = SystemClock.elapsedRealtimeNanos()
     private var panelActive by mutableStateOf(false)
-    @Volatile private var requested = false
     private val events = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (intent.action != ACCESS) {
-                val device = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
-                if (device == null || !matches(device)) return
-                requested = false
+            if (intent.action == ACCESS) {
+                if (intent.getLongExtra("instance", -1) != instance) return
+                // Immutable callbacks carry our request identity. Verify the live USB grant.
+                val device = usb.deviceList[intent.getStringExtra("name")]?.takeIf(::matches)
+                link.permissionResult(intent.getIntExtra("attempt", -1), device?.deviceName,
+                    device != null && usb.hasPermission(device))
+                return
             }
-            revision++
+            val device = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java) ?: return
+            if (!matches(device)) return
+            when (intent.action) {
+                UsbManager.ACTION_USB_DEVICE_DETACHED -> link.deviceChanged(attached = false)
+                UsbManager.ACTION_USB_DEVICE_ATTACHED -> link.deviceChanged(attached = true)
+            }
         }
     }
 
     private fun matches(device: UsbDevice) = device.vendorId == 0x5345 && device.productId == 0x1234
 
-    private fun connect(): Wire {
-        val device = usb.deviceList.values.firstOrNull(::matches) ?: error("请接入 HDS272S 并开启 OTG")
-        if (!usb.hasPermission(device)) {
-            if (requested) {
-                requested = false
-                error("未取得 USB 权限，请重新连接")
-            }
-            requested = true
-            val callback = PendingIntent.getBroadcast(this, 0, Intent(ACCESS).setPackage(packageName),
-                PendingIntent.FLAG_IMMUTABLE)
+    private suspend fun prepareUsb(): (() -> Wire)? {
+        val attempt = link.revision
+        val device = withContext(Dispatchers.IO) { usb.deviceList.values.firstOrNull(::matches) }
+        if (attempt != link.revision) return null
+        val ready = link.inspect(device?.deviceName, device != null && usb.hasPermission(device)) { name ->
+            val result = Intent(ACCESS).setPackage(packageName).putExtra("instance", instance)
+                .putExtra("attempt", attempt).putExtra("name", name)
+            val callback = PendingIntent.getBroadcast(this, attempt, result,
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_ONE_SHOT)
             usb.requestPermission(device, callback)
-            error("请在系统弹窗允许 USB 访问")
         }
-        requested = false
-        return UsbWire(usb, device)
+        if (!ready || device == null) return null
+        return { UsbWire(usb, device) }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -75,20 +83,25 @@ class MainActivity : ComponentActivity() {
         }, RECEIVER_NOT_EXPORTED)
         setContent {
             var preview by androidx.compose.runtime.saveable.rememberSaveable {
-                mutableStateOf(BuildConfig.DEBUG && android.os.Build.HARDWARE in setOf("ranchu", "goldfish"))
+                mutableStateOf(false)
             }
-            if (panelActive) {
-                val content = Modifier.safeDrawingPadding()
-                val controls = Modifier.windowInsetsPadding(
-                    WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
-                if (BuildConfig.DEBUG && preview) {
-                    ScopePreview(contentModifier = content, controlModifier = controls,
-                        scopeWindow = { ScopeWindow(it) }) { preview = false }
-                } else key(revision) {
-                    MeterPanel(contentModifier = content, scopeControlModifier = controls,
-                        scopeWindow = { ScopeWindow(it) },
-                        returnToPreview = if (BuildConfig.DEBUG) ({ preview = true }) else null,
-                        connect = ::connect)
+            CompositionLocalProvider(
+                LocalDeviceBack provides { close -> BackHandler(onBack = close) },
+                LocalSignalPresetFolder provides remember { filesDir.resolve("signal-presets") }
+            ) {
+                if (panelActive) {
+                    val content = Modifier.safeDrawingPadding()
+                    val controls = Modifier.windowInsetsPadding(
+                        WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                    if (BuildConfig.DEBUG && preview) {
+                        ScopePreview(contentModifier = content, controlModifier = controls,
+                            scopeWindow = { ScopeWindow(it) }) { link.detect(); preview = false }
+                    } else {
+                        MeterPanel(contentModifier = content, scopeControlModifier = controls,
+                            scopeWindow = { ScopeWindow(it) },
+                            returnToPreview = if (BuildConfig.DEBUG) ({ preview = true }) else null,
+                            link = link, prepare = ::prepareUsb)
+                    }
                 }
             }
         }
@@ -120,6 +133,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        if (link.phase == UsbPhase.Connected || link.phase == UsbPhase.Opening ||
+            link.phase == UsbPhase.Ready || link.phase == UsbPhase.Missing) link.detect()
         panelActive = true
     }
 

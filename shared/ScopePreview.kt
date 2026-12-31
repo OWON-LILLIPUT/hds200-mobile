@@ -11,6 +11,7 @@ internal data class PreviewInput(val scale: String, val enabled: Boolean = true,
 // Local settings only. No Wire, command queue, or fallback to a device.
 internal data class PreviewSettings(
     val running: Boolean = true, val timebase: String = "20us", val trigger: String = "0V",
+    val source: String = "CH1", val edge: String = "RISe", val sweep: String = "AUTo",
     val inputs: List<PreviewInput> = listOf(PreviewInput("1V"), PreviewInput("0.5V"))
 ) {
     fun apply(setting: Setting): PreviewSettings {
@@ -19,7 +20,10 @@ internal data class PreviewSettings(
             scopeAutoSet.path -> return PreviewSettings()
             ":RUNNing" -> return copy(running = value == "RUN")
             ":HORizontal:SCALe" -> return copy(timebase = value)
-            ":TRIGger:EDGe:LEVel" -> return copy(trigger = value)
+            triggerLevelPath -> return copy(trigger = value)
+            sourcePath -> return copy(source = value)
+            edgePath -> return copy(edge = value)
+            modePath -> return copy(sweep = value)
         }
         val updated = inputs.mapIndexed { i, input ->
             when (setting.path) {
@@ -70,7 +74,7 @@ private enum class Signal(val hz: Double, val peak: Double, val offset: Int) {
 internal fun previewScreen(phase: Double, settings: PreviewSettings = PreviewSettings()): Screen {
     val seconds = requireNotNull(quantity(settings.timebase)) / codesPerDivision
     return Screen(settings.timebase, scopeValue(1 / seconds, "Sa/s"), settings.running,
-        "CH1", "RISe", "AUTo", settings.trigger,
+        settings.source, settings.edge, settings.sweep, settings.trigger,
         Signal.entries.mapIndexed { i, signal -> signal.trace(settings.inputs[i], seconds, phase) },
         horizontalOffset = 0, triggerCoupling = "DC")
 }
@@ -132,7 +136,9 @@ internal fun PreviewPanel(screen: Screen, modifier: Modifier, exitToUsb: () -> U
                           measurements: ScopeMeasurements = remember { ScopeMeasurements(preview = true, initiallyCollapsed = true) },
                           section: MutableState<ScopeSection> = remember { mutableStateOf(ScopeSection.CAPTURE) },
                           expand: () -> Unit) {
-    InstrumentFrame(Page.OSC, connected = false, select = {}, modifier = modifier, exitPreview = exitToUsb) {
-        ScopeView(screen, change, preview = true, measurements = measurements, section = section, expand = expand)
+    val view = rememberScopeView(measurements)
+    InstrumentFrame(Page.OSC, connected = false, select = {}, modifier = modifier, exitPreview = exitToUsb,
+        running = screen.running, onResumeScope = { view.setAcquisition(true, change) }) {
+        ScopeView(screen, change, view, preview = true, measurements = measurements, section = section, expand = expand)
     }
 }

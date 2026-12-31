@@ -10,31 +10,22 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.*
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import java.util.Locale
-import kotlin.math.abs
 
 private val choiceIndicatorWidth = 12.dp
 private val choiceIndicatorSpacing = 7.dp
@@ -50,34 +41,6 @@ fun ChoiceIndicator() {
             val dy = -sign * 3.5.dp.toPx()
             for (side in listOf(-1, 1)) {
                 drawLine(color, tip, tip + Offset(side * 3.5.dp.toPx(), dy), 1.6.dp.toPx(), StrokeCap.Round)
-            }
-        }
-    }
-}
-
-@Composable
-fun Choice(label: String, choices: List<String>, selected: String? = null, enabled: Boolean = true,
-           alignEnd: Boolean = false, select: (String) -> Unit) {
-    var open by remember { mutableStateOf(false) }
-    val button = Modifier.heightIn(min = 48.dp)
-    Box(if (alignEnd) Modifier.fillMaxWidth(.5f) else Modifier) {
-        TextButton(onClick = { open = true }, enabled = enabled,
-            modifier = if (alignEnd) button.fillMaxWidth() else button,
-            contentPadding = if (alignEnd) PaddingValues(horizontal = scopeControlInset, vertical = 8.dp)
-                else ButtonDefaults.TextButtonContentPadding) {
-            Text(label, if (alignEnd) Modifier.weight(1f) else Modifier, textAlign = TextAlign.End)
-            ChoiceIndicator()
-        }
-        DropdownMenu(expanded = open && enabled, onDismissRequest = { open = false }) {
-            for (item in choices) {
-                val active = item == (selected ?: label)
-                DropdownMenuItem(onClick = {
-                    open = false
-                    select(item)
-                }, modifier = Modifier.semantics { this.selected = active }) {
-                    Text(item, color = if (active) accent else ink,
-                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal)
-                }
             }
         }
     }
@@ -126,10 +89,16 @@ internal fun ScopeChoiceRow(title: String, ruler: Boolean = false, control: @Com
 }
 
 @Composable
+private fun RangeDivider() {
+    Divider(Modifier.padding(vertical = 3.dp), color = panelLine, thickness = .5.dp)
+}
+
+@Composable
 private fun RangeRow(title: String, label: String, raw: String, unit: String, choices: List<String>,
                      waiting: Boolean, select: (String) -> Unit) {
     val wheel = remember { WheelVisibility() }
     val valid = if (unit == "X") raw in choices else quantity(raw) != null
+    RangeDivider()
     ScopeChoiceRow(title, ruler = true) {
         if (valid) key(choices) {
             WheelContent(wheel, waiting) {
@@ -138,25 +107,7 @@ private fun RangeRow(title: String, label: String, raw: String, unit: String, ch
             }
         } else Text(raw, color = muted)
     }
-}
-
-@Composable
-internal fun ScopeTraceReading(channel: Trace, tint: Color, axis: ScopeAxis, tight: Boolean) {
-    val enabled = channel.data.isNotEmpty()
-    val frequency = channel.frequency.takeIf { it.isFinite() && it > 0 }?.let { scopeValue(it, "Hz") }
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(channel.name, color = if (enabled) tint else muted, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-            if (enabled && frequency != null) Text(frequency, Modifier.weight(1f), style = scopeReadingStyle,
-                color = muted, fontSize = 13.sp, textAlign = TextAlign.End)
-        }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(if (enabled) axis.division(channel.scale, channel.unit) else "已关闭", Modifier.weight(1f),
-                style = scopeReadingStyle, color = if (enabled) ink else muted, fontSize = if (tight) 14.sp else 16.sp,
-                fontWeight = FontWeight.SemiBold)
-            if (enabled) Text(channel.probe.replace('X', '×'), color = muted, fontSize = 13.sp)
-        }
-    }
+    RangeDivider()
 }
 
 internal enum class ScopeSection(val label: String) {
@@ -170,13 +121,26 @@ private fun ScopeLayout(section: MutableState<ScopeSection>, display: @Composabl
                         settings: @Composable ColumnScope.() -> Unit) {
     val gap = 5.dp
     @Composable fun Controls(modifier: Modifier) {
-        Column(modifier, verticalArrangement = Arrangement.spacedBy(gap)) {
+        ScopeSettingsPanel(modifier) {
             SectionTabs(ScopeSection.entries, section.value, true, ScopeSection::label) { section.value = it }
             key(section.value) {
                 val fade = remember { androidx.compose.animation.core.Animatable(.65f) }
                 LaunchedEffect(Unit) { fade.animateTo(1f, tween(135)) }
+                val scroll = rememberScrollState()
                 Column(Modifier.weight(1f).fillMaxWidth().graphicsLayer { alpha = fade.value }
-                    .verticalScroll(rememberScrollState()).padding(bottom = 6.dp),
+                    .drawWithContent {
+                        drawContent()
+                        val range = scroll.maxValue
+                        if (range > 0 && size.height > 0f) {
+                            val thumb = (size.height * size.height / (size.height + range))
+                                .coerceIn(minOf(22.dp.toPx(), size.height), size.height)
+                            val top = (size.height - thumb) * scroll.value / range
+                            val x = size.width + 6.dp.toPx()
+                            drawLine(Color.White.copy(alpha = .32f), Offset(x, top), Offset(x, top + thumb),
+                                3.dp.toPx(), StrokeCap.Round)
+                        }
+                    }
+                    .verticalScroll(scroll).padding(bottom = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp), content = settings)
             }
         }
@@ -199,18 +163,13 @@ private fun ScopeLayout(section: MutableState<ScopeSection>, display: @Composabl
     }
 }
 
-private val probeOptions = listOf("1×", "10×", "100×", "1000×")
-
 @Composable
-private fun ChannelHeader(channels: List<Trace>, index: Int, enabled: Boolean, preview: Boolean,
+private fun ChannelHeader(channels: List<Trace>, index: Int, enabled: Boolean, preview: Boolean, probe: String,
                           choose: (Int) -> Unit, changeProbe: (String) -> Unit, toggle: (Boolean) -> Unit) {
     val channel = channels[index]
     val font = LocalDensity.current.fontScale
-    val probe = channel.probe.replace('X', '×')
     @Composable fun Probe(compact: Boolean = false) {
-        Choice(if (compact) probe else "探头 $probe", probeOptions, selected = probe) {
-            if (it != probe) changeProbe(it.replace('×', 'X'))
-        }
+        ProbePicker(probe, traceColors[index], compact, changeProbe)
     }
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val showProbe = enabled && !preview
@@ -226,10 +185,10 @@ private fun ChannelHeader(channels: List<Trace>, index: Int, enabled: Boolean, p
                     }
                 }
                 if (showProbe && inline) key(index) { Probe(compact) }
-                InstrumentSwitch("${channel.name} 显示", enabled, toggle)
+                InstrumentSwitch("${channel.name} 显示", enabled, change = toggle)
             }
             if (showProbe && !inline) key(index) {
-                Hairline()
+                Spacer(Modifier.height(6.dp))
                 Box(Modifier.align(Alignment.End)) { Probe() }
             }
         }
@@ -237,12 +196,20 @@ private fun ChannelHeader(channels: List<Trace>, index: Int, enabled: Boolean, p
 }
 
 @Composable
-internal fun ScopeView(screen: Screen, applySetting: (Setting) -> Unit, preview: Boolean = false, waiting: Boolean = false,
+internal fun rememberScopeView(measurements: ScopeMeasurements, session: Any? = null) =
+    remember(session) { ScopeInspection().apply { selected = measurements.activeChannel.coerceAtLeast(0) } }
+
+internal fun ScopeInspection.setAcquisition(running: Boolean, send: (Setting) -> Unit) {
+    measure = null
+    send(Setting(":RUNNing", if (running) "RUN" else "STOP"))
+}
+
+@Composable
+internal fun ScopeView(screen: Screen, applySetting: (Setting) -> Unit, view: ScopeInspection, preview: Boolean = false, waiting: Boolean = false,
               measurements: ScopeMeasurements, section: MutableState<ScopeSection>,
               liveFrame: () -> Screen = { screen }, targets: Map<String, String> = emptyMap(),
               adjustments: ScopeAdjustments? = null, expand: () -> Unit) {
     val running = targets.runTarget(screen)
-    val view = remember { ScopeInspection().apply { selected = measurements.activeChannel.coerceAtLeast(0) } }
     fun send(setting: Setting) {
         // Leave a frozen cursor frame before presenting a new capture or device range.
         view.measure = null
@@ -254,32 +221,14 @@ internal fun ScopeView(screen: Screen, applySetting: (Setting) -> Unit, preview:
         }
         applySetting(setting)
     }
-    val trigger = if (section.value == ScopeSection.TRIGGER) {
-        val index = screen.channels.indexOfFirst { it.name == screen.source }
-        val trace = screen.channels.getOrNull(index)
-        val axis = channelAxis(index)
-        val device = adjustments.takeUnless { preview }
-        val frame by rememberUpdatedState(screen)
-        val localChange by rememberUpdatedState(::send)
-        // Readbacks may arrive during the drag. Only a range or source change ends it.
-        remember(screen.source, trace?.scale, trace?.probe, device) {
-            TriggerMotion(
-                level = { device?.triggerLevel(frame) ?: quantity(frame.level) },
-                adjust = { volts ->
-                    view.measure = null
-                    if (device != null && axis != null) device.add(ScopeAdjustment.Trigger(axis, volts))
-                    else if (preview) localChange(Setting(triggerLevelPath, number(volts) + "V"))
-                }
-            )
-        }
-    } else null
+    val trigger = rememberPlotTrigger(screen, view, adjustments, preview, ::send)
     ScopeLayout(section, display = {
         ScopeWaveformCard(liveFrame(), expand, targets.isNotEmpty(), view, measurements,
-            trigger, waiting, targets[triggerLevelPath])
+            trigger, waiting, targets[triggerLevelPath], adjustments)
     }) {
         when (section.value) {
             ScopeSection.CAPTURE -> {
-                Group(scopeSettingsShape) {
+                Column(Modifier.fillMaxWidth()) {
                     KeyValue("采集") {
                         TextButton(onClick = { send(scopeAutoSet) }, enabled = !waiting && scopeAutoSet.path !in targets,
                             modifier = Modifier.heightIn(min = 48.dp)
@@ -287,13 +236,12 @@ internal fun ScopeView(screen: Screen, applySetting: (Setting) -> Unit, preview:
                             Text(if (preview) "重置" else "AUTO", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                         }
                         Spacer(Modifier.width(8.dp))
-                        TextButton(onClick = { send(Setting(":RUNNing", if (running) "STOP" else "RUN")) },
+                        TextButton(onClick = { view.setAcquisition(!running, applySetting) },
                             enabled = !waiting, modifier = Modifier.heightIn(min = 48.dp)) {
                             Text(if (running) "暂停" else "运行", Modifier.background(if (waiting) segmentTrackColor else signalGreen,
                                 CircleShape).padding(horizontal = 18.dp, vertical = 7.dp), color = if (waiting) muted else MaterialTheme.colors.onPrimary, fontWeight = FontWeight.SemiBold)
                         }
                     }
-                    Hairline()
                     RangeRow("时基 / 格", "时基", targets[":HORizontal:SCALe"] ?: screen.timebase, "s", timebases, waiting) {
                         send(Setting(":HORizontal:SCALe", it))
                     }
@@ -314,8 +262,8 @@ internal fun ScopeView(screen: Screen, applySetting: (Setting) -> Unit, preview:
                 fun setChannel(parameter: String, value: String) {
                     if (on) send(Setting(":${ch.name}:$parameter", value))
                 }
-                Group(scopeSettingsShape) {
-                    ChannelHeader(screen.channels, index, on, preview,
+                Column(Modifier.fillMaxWidth()) {
+                    ChannelHeader(screen.channels, index, on, preview, ch.probe,
                         choose = { view.selected = it },
                         changeProbe = { setChannel("PROBe", it) },
                         toggle = { send(Setting(":${ch.name}:DISPlay", if (it) "ON" else "OFF")) })
@@ -327,11 +275,9 @@ internal fun ScopeView(screen: Screen, applySetting: (Setting) -> Unit, preview:
                             exit = shrinkVertically(tween(165), shrinkTowards = Alignment.Top) + fadeOut(tween(110))
                         ) {
                             Column {
-                                Hairline()
                                 RangeRow("垂直档位", "${ch.name} 垂直档位", ch.scale, ch.unit, ch.scaleChoices(), waiting) {
                                     setChannel("SCALe", it)
                                 }
-                                Hairline()
                                 ScopeSegmentedChoice("耦合", ch.coupling, listOf("AC", "DC", "GND"),
                                     groupLabel = "${ch.name} 耦合") {
                                     setChannel("COUPling", it)
@@ -341,143 +287,7 @@ internal fun ScopeView(screen: Screen, applySetting: (Setting) -> Unit, preview:
                     }
                 }
             }
-            ScopeSection.TRIGGER -> TriggerPanel(screen, targets, preview, waiting, requireNotNull(trigger), ::send)
-        }
-    }
-}
-
-@Composable
-private fun EditValue(label: String, actual: Double, error: (Double) -> String?,
-                      apply: (Double) -> Unit) {
-    var draft by remember(actual, label) { mutableStateOf<String?>(null) }
-    val readback = number(actual)
-    val text = draft ?: readback
-    val value = text.toDoubleOrNull()?.takeIf { it.isFinite() }
-    val issue = if (value == null) "请输入数字" else error(value)
-    val focus = LocalFocusManager.current
-    val submit: () -> Unit = submit@{
-        val current = draft?.toDoubleOrNull()?.takeIf { it.isFinite() } ?: return@submit
-        if (error(current) != null) return@submit
-        apply(current)
-        draft = null
-        focus.clearFocus()
-    }
-    val field: @Composable (Modifier) -> Unit = { modifier ->
-        TextField(text, { draft = it }, modifier.semantics { contentDescription = label },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-            keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }),
-            textStyle = LocalTextStyle.current.copy(color = accent, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.End),
-            isError = draft != null && issue != null,
-            shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
-            colors = TextFieldDefaults.textFieldColors(backgroundColor = MaterialTheme.colors.background,
-                unfocusedIndicatorColor = Color.Transparent, unfocusedLabelColor = muted))
-    }
-    BoxWithConstraints(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-        val stacked = maxWidth.value < 265 * LocalDensity.current.fontScale
-        Column {
-            if (stacked) Text(label, Modifier.padding(bottom = 6.dp), color = muted)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (!stacked) Text(label, Modifier.weight(.42f), color = muted)
-                field(Modifier.weight(.58f))
-            }
-            if (draft != null) Row(Modifier.align(Alignment.End)) {
-                TextButton(onClick = { draft = null; focus.clearFocus() }) { Text("取消") }
-                TextButton(enabled = issue == null, onClick = submit) { Text("设置") }
-            }
-        }
-    }
-    if (draft != null && issue != null) Text(issue, color = MaterialTheme.colors.error, fontSize = 13.sp)
-}
-
-@Composable
-private fun WavePreview(gen: Generator) {
-    if (gen.shape !in listOf("SINe", "SQUare", "PULSe", "RAMP")) return
-    val line = signalGreen
-    val baseline = muted.copy(alpha = .2f)
-    val ratio = ((gen.extra ?: 50.0) / 100.0).coerceIn(0.0, 1.0).toFloat()
-    Canvas(Modifier.fillMaxWidth().height(88.dp).background(plotBackground, MaterialTheme.shapes.small)
-        .padding(horizontal = 8.dp, vertical = 14.dp)) {
-        for (i in 1..11) {
-            val x = size.width * i / 12
-            drawLine(baseline, Offset(x, 0f), Offset(x, size.height))
-        }
-        drawLine(baseline, Offset(0f, center.y), Offset(size.width, center.y), 1.dp.toPx())
-        val period = size.width / 3
-        val path = Path()
-        if (gen.shape == "SINe") {
-            path.moveTo(0f, center.y)
-            for (step in 1..240) {
-                val phase = step * Math.PI / 40
-                path.lineTo(size.width * step / 240, center.y * (1f - kotlin.math.sin(phase).toFloat()))
-            }
-        } else {
-            val ramp = gen.shape == "RAMP"
-            path.moveTo(0f, if (ramp) size.height else 0f)
-            repeat(3) { cycle ->
-                val edge = (cycle + ratio) * period
-                val end = (cycle + 1) * period
-                path.lineTo(edge, 0f)
-                if (!ramp) path.lineTo(edge, size.height)
-                path.lineTo(end, size.height)
-                if (!ramp && cycle < 2) path.lineTo(end, 0f)
-            }
-        }
-        drawPath(path, line, style = Stroke(2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
-    }
-}
-
-@Composable
-fun GeneratorView(gen: Generator, send: (Setting) -> Unit) {
-    InstrumentLayout(display = {
-        InstrumentDisplay {
-            KeyValue("信号输出", FontWeight.SemiBold) {
-                StatusBadge(if (gen.enabled) "已开启" else "已关闭",
-                    if (gen.enabled) Color(0xff77e6aa) else muted)
-                InstrumentSwitch("信号输出", gen.enabled) {
-                    send(if (it) Setting(":CHANnel", "ON", gen) else Setting(":CHANnel", "OFF"))
-                }
-            }
-            Hairline()
-            val (factor, unit) = when {
-                gen.hz >= 1e6 -> 1e6 to "MHz"
-                gen.hz >= 1e3 -> 1e3 to "kHz"
-                else -> 1.0 to "Hz"
-            }
-            Column(Modifier.fillMaxWidth().padding(vertical = 12.dp),
-                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("${number(gen.hz / factor)} $unit", fontSize = 36.sp, fontWeight = FontWeight.SemiBold,
-                    textAlign = TextAlign.Center)
-                Text("${number(gen.amplitude)} Vpp   ·   偏置 ${number(gen.offset)} V", color = muted, fontSize = 15.sp)
-                WavePreview(gen)
-            }
-        }
-    }) {
-        Group {
-            KeyValue(if (gen.enabled) "波形" else "波形 · 切换即开启输出") {
-                Choice(waves[gen.shape] ?: gen.shape, waves.values.toList()) { label ->
-                    val target = waves.entries.first { it.value == label }.key
-                    if (target != gen.shape) send(Setting(":FUNCtion", target, gen))
-                }
-            }
-            KeyValue("负载") { Text(if (gen.load == "INF") "高阻" else gen.load + " Ω", color = muted) }
-        }
-        Heading("信号参数")
-        Group {
-            val params = linkedMapOf("FREQuency" to ("频率 (Hz)" to gen.hz),
-                "AMPLitude" to ("幅度 (Vpp)" to gen.amplitude), "OFFSet" to ("偏置 (V)" to gen.offset))
-            if (gen.extra != null) {
-                if (gen.shape == "RAMP") params["SYMMetry"] = "对称度 (%)" to gen.extra
-                else params["DTYCycle"] = "占空比 (%)" to gen.extra
-            }
-            for ((key, param) in params) {
-                val (label, actual) = param
-                if (key != "FREQuency") Hairline()
-                EditValue(label, actual, { gen.validate(key, it) }) { value ->
-                    val format = if (key == "DTYCycle" || key == "SYMMetry") "%.1f" else "%.6e"
-                    send(Setting(":FUNCtion:$key", String.format(Locale.US, format, value), gen))
-                }
-            }
+            ScopeSection.TRIGGER -> TriggerPanel(screen, targets, preview, waiting, trigger, ::send)
         }
     }
 }

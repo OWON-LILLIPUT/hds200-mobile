@@ -25,7 +25,12 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -44,7 +49,15 @@ internal val segmentTrackColor: Color @Composable get() = ink.copy(alpha = .065f
 internal val segmentTrackShape = RoundedCornerShape(13.dp)
 internal val segmentSelectionShape = RoundedCornerShape(10.dp)
 val panelShape = RoundedCornerShape(18.dp)
-internal val scopeSettingsShape = RoundedCornerShape(16.dp)
+internal val scopeOptionFill = Color(0xff272727)
+internal val scopeStepFill = Color(0xff343434)
+
+@Composable
+internal fun ScopeSettingsPanel(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+    Column(modifier.fillMaxWidth().background(Color(0xff191919), RoundedCornerShape(26.dp))
+        .padding(horizontal = 15.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
+}
 
 @Composable
 fun InstrumentTheme(content: @Composable () -> Unit) {
@@ -60,35 +73,66 @@ fun InstrumentTheme(content: @Composable () -> Unit) {
     }
 }
 
+internal const val appDisplayName = "hds200-mobile"
+
 @Composable
-internal fun Header(connected: Boolean, exitPreview: (() -> Unit)? = null) {
+internal fun Header(page: Page, connected: Boolean, exitPreview: (() -> Unit)?, running: Boolean?,
+                    syncing: Boolean, onResumeScope: (() -> Unit)?, more: () -> Unit) {
+    val status = if (syncing) "同步中" else when (running) {
+        true -> "运行中"
+        false -> "已暂停"
+        null -> if (connected) "已连接" else "未连接"
+    }
+    val resume = onResumeScope?.takeIf { page == Page.OSC && running == false && !syncing }
+    val source = remember { MutableInteractionSource() }
+    val pressed by source.collectIsPressedAsState()
+    val focused by source.collectIsFocusedAsState()
+    val hovered by source.collectIsHoveredAsState()
+    val tint = if (syncing) Color(0xff91ceff) else when (running) {
+        true -> Color(0xff78e6ba)
+        false -> if (resume != null && (pressed || focused || hovered)) Color(0xffffdfad) else Color(0xffffc274)
+        null -> if (connected) Color(0xff78e6ba) else muted
+    }
+    val scale = LocalDensity.current.fontScale
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val compact = maxWidth.value < (if (exitPreview == null) 264 else 343) * LocalDensity.current.fontScale
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Canvas(Modifier.size(32.dp).background(Brush.linearGradient(listOf(Color(0xffdaff93),
-                Color(0xffa6e446))), RoundedCornerShape(9.dp)).padding(5.dp)) {
-                val path = Path().apply {
-                    moveTo(0f, center.y)
-                    lineTo(size.width * .22f, center.y)
-                    lineTo(size.width * .38f, size.height * .14f)
-                    lineTo(size.width * .62f, size.height * .86f)
-                    lineTo(size.width * .78f, center.y)
-                    lineTo(size.width, center.y)
-                }
-                drawPath(path, Color.Black, style = androidx.compose.ui.graphics.drawscope.Stroke(
-                    2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+        val available = maxWidth.value / scale
+        val stacked = exitPreview != null && available < 315
+        @Composable fun Brand(modifier: Modifier) {
+            Row(modifier.padding(start = 5.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(if (page == Page.OSC) "OWON" else page.label, color = ink,
+                    fontSize = 20.sp, fontWeight = if (page == Page.OSC) FontWeight.Bold else FontWeight.SemiBold)
+                if (exitPreview != null && !stacked) Text("模拟", color = muted, fontSize = 13.sp)
             }
-            if (compact) Spacer(Modifier.weight(1f))
-            else Text("OpenHDS", Modifier.padding(start = 9.dp).weight(1f), fontSize = 22.sp,
-                fontWeight = FontWeight.Bold, letterSpacing = (-.7).sp)
-            if (exitPreview != null) {
-                StatusBadge("模拟数据", if (MaterialTheme.colors.isLight) Color(0xff874705) else Color(0xffffc274))
-                TextButton(onClick = exitPreview, modifier = Modifier.heightIn(min = 48.dp)) {
-                    Text(if (compact) "转 USB" else "切换到 USB")
+        }
+        @Composable fun Usb() {
+            if (exitPreview != null) TextButton(onClick = exitPreview, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text(if (!stacked && available < 345) "转 USB" else "切换到 USB")
+            }
+        }
+        Column {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Brand(Modifier.weight(1f))
+                if (!stacked) Usb()
+                // Reserve the same slot for every status, including while reconnecting.
+                Row(Modifier.width((40 + 42 * scale).dp)
+                    .then(if (resume == null) Modifier else Modifier.clickable(source, indication = null,
+                        role = Role.Button, onClickLabel = "恢复采集", onClick = resume))
+                    .heightIn(min = 48.dp).wrapContentHeight().height((12 + 16 * scale).dp)
+                    .background(tint.copy(alpha = .14f), CircleShape)
+                    .border(1.dp, tint.copy(alpha = if (resume != null && focused) .8f else .17f), CircleShape),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)) {
+                    Box(Modifier.size(6.dp).background(tint, CircleShape))
+                    Text(status, Modifier.semantics { if (syncing) contentDescription = "设置同步中" },
+                        color = tint, fontSize = 13.sp, maxLines = 1, fontWeight = FontWeight.SemiBold)
                 }
-            } else {
-                StatusBadge(if (connected) "HDS272S · USB" else "未连接",
-                    if (!connected) muted else if (MaterialTheme.colors.isLight) Color(0xff086846) else Color(0xff78e6ba))
+                DeviceIcon("设备信息", more, dots = true)
+            }
+            if (stacked) Row(Modifier.fillMaxWidth().padding(start = 5.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("模拟数据", color = muted, fontSize = 13.sp)
+                Usb()
             }
         }
     }
@@ -102,12 +146,26 @@ internal fun RowScope.ScopeTabLabel(text: String, active: Boolean, enabled: Bool
     val hovered by source.collectIsHoveredAsState()
     val pressed by source.collectIsPressedAsState()
     val focused by source.collectIsFocusedAsState()
+    var pointerFocus by remember { mutableStateOf(false) }
+    val sectionFocus = if (channelColor != null) Modifier else Modifier
+        .pointerInput(Unit) {
+            awaitPointerEventScope {
+                while (true) {
+                    if (awaitPointerEvent(PointerEventPass.Initial).type == PointerEventType.Press) {
+                        pointerFocus = true
+                    }
+                }
+            }
+        }
+        .onFocusChanged { if (!it.isFocused) pointerFocus = false }
+        .onPreviewKeyEvent { pointerFocus = false; false }
     val tint = channelColor ?: ink
     val label = when {
         active || (enabled && (hovered || focused || pressed)) -> tint
         else -> muted
     }
     Box(Modifier.weight(1f).fillMaxHeight().heightIn(min = 48.dp)
+        .then(sectionFocus)
         .selectable(active, interactionSource = source, indication = null,
             enabled = enabled, role = Role.Tab, onClick = select),
         contentAlignment = Alignment.Center) {
@@ -116,11 +174,15 @@ internal fun RowScope.ScopeTabLabel(text: String, active: Boolean, enabled: Bool
             scaleX = if (pressed) .94f else 1f
             scaleY = scaleX
         }.background(if (active && channelColor != null) tint.copy(alpha = .14f) else Color.Transparent, shape)
-            .then(if (focused) Modifier.border(1.dp, tint, shape) else Modifier)
+            .then(if (focused && channelColor != null) Modifier.border(1.dp, tint, shape) else Modifier)
             .padding(horizontal = 8.dp, vertical = 6.dp),
             color = label, fontSize = if (channelColor == null) 15.sp else 14.sp,
             textAlign = androidx.compose.ui.text.style.TextAlign.Center,
             fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium)
+        if (channelColor == null && focused && !pointerFocus) {
+            Spacer(Modifier.align(Alignment.BottomCenter).padding(bottom = 7.dp)
+                .size(18.dp, 2.dp).background(signalGreen, CircleShape))
+        }
     }
 }
 
@@ -128,11 +190,12 @@ internal fun RowScope.ScopeTabLabel(text: String, active: Boolean, enabled: Bool
 internal fun <T> SectionTabs(tabs: List<T>, selected: T, enabled: Boolean, label: (T) -> String, select: (T) -> Unit) {
     val position by animateFloatAsState(tabs.indexOf(selected).toFloat(), spring(.84f, 520f), label = "选项位置")
     val direction = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1 else -1
-    Box(Modifier.fillMaxWidth()) {
-        Box(Modifier.fillMaxWidth().height(1.dp).align(Alignment.BottomCenter).background(panelLine))
-        Box(Modifier.fillMaxWidth(1f / tabs.size).align(Alignment.BottomStart)
-            .graphicsLayer { translationX = direction * size.width * position }
-            .wrapContentWidth().width(32.dp).height(2.dp).background(ink, CircleShape))
+    Box(Modifier.fillMaxWidth().background(scopeOptionFill, CircleShape)) {
+        Box(Modifier.matchParentSize()) {
+            Box(Modifier.fillMaxHeight().fillMaxWidth(1f / tabs.size)
+                .graphicsLayer { translationX = direction * size.width * position }
+                .padding(4.dp).background(Color(0xff505050), CircleShape))
+        }
         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max).selectableGroup()) {
             for (tab in tabs) {
                 ScopeTabLabel(label(tab), tab == selected, enabled) { select(tab) }
@@ -144,7 +207,7 @@ internal fun <T> SectionTabs(tabs: List<T>, selected: T, enabled: Boolean, label
 private val switchSlide = spring<Float>(dampingRatio = .84f, stiffness = 780f)
 
 @Composable
-fun InstrumentSwitch(label: String, checked: Boolean, change: (Boolean) -> Unit) {
+fun InstrumentSwitch(label: String, checked: Boolean, enabled: Boolean = true, change: (Boolean) -> Unit) {
     val interaction = remember { MutableInteractionSource() }
     val target = if (checked) 1f else 0f
     val position by animateFloatAsState(target, switchSlide, label = "$label 滑块")
@@ -154,7 +217,7 @@ fun InstrumentSwitch(label: String, checked: Boolean, change: (Boolean) -> Unit)
     val on = if (light) Color(0xff21834b) else Color(0xff538016)
     val direction = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1 else -1
     Box(Modifier.size(72.dp, 48.dp).semantics { contentDescription = label }
-        .toggleable(checked, interactionSource = interaction, indication = null,
+        .toggleable(checked, interactionSource = interaction, indication = null, enabled = enabled,
             role = Role.Switch, onValueChange = change),
         contentAlignment = Alignment.CenterEnd) {
         Box(Modifier.size(66.dp, 30.dp).clip(CircleShape).background(off)
@@ -279,14 +342,13 @@ fun InstrumentSkeleton(page: Page) {
                 Group { KeyValue("自动捕获") { Placeholder(40, 22) } }
             }
             Page.OSC -> {
-                SectionTabs(ScopeSection.entries, ScopeSection.CAPTURE, false, ScopeSection::label) {}
-                Group(scopeSettingsShape) {
+                ScopeSettingsPanel {
+                    SectionTabs(ScopeSection.entries, ScopeSection.CAPTURE, false, ScopeSection::label) {}
                     KeyValue("采集") {
                         Placeholder(48)
                         Spacer(Modifier.width(24.dp))
                         Placeholder(48)
                     }
-                    Hairline()
                     KeyValue("时基 / 格") { Placeholder(72) }
                 }
             }

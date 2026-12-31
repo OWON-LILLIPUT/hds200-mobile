@@ -1,14 +1,26 @@
 """One USB owner for the desktop acceptance window."""
 import sys
 import base64
+from pathlib import Path
+
+# Direct desktop launches may bypass OpenHDS.cmd and its PYTHONPATH.
+sys.path.insert(0, str(Path(__file__).resolve().parent / ".python-deps"))
+
 from usb.core import USBTimeoutError
 
 from scope_usb import Scope
 
 
 def serve():
-    scope = Scope()
+    scope = None
     for request in sys.stdin:
+        if scope is None:
+            try:
+                scope = Scope()
+            except SystemExit:
+                # Scope exits when no matching VID/PID is present.
+                print("!USB_NOT_FOUND", flush=True)
+                return
         command = request.strip()
         if command == ":DECode? M":
             data = scope.query(command)
